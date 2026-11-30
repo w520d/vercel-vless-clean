@@ -1,0 +1,1 @@
+{"description":"Minimal zero-dependency VLESS-over-WebSocket proxy for Vercel Serverless Functions","engines":{"node":">=18"},"main":"api/vless.js","name":"clean-vless","private":true,"version":"1.0.0"}
