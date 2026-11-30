@@ -191,7 +191,7 @@ function parseVlessRequest(buf) {
 }
 
 // One proxied connection: ws <-> tcp.
-function handleVlessConnection(ws) {
+function handleVlessConnection(ws, onDone) {
   let tcp = null;
   let connected = false;
   let firstDone = false;
@@ -231,7 +231,7 @@ function handleVlessConnection(ws) {
     else pending.push(buf);
   };
 
-  parser = new WsParser(ws.socket, onMessage, cleanup);
+  parser = new WsParser(ws.socket, onMessage, () => { cleanup(); if (onDone) onDone(); });
   ws.parser = parser;
   return parser;
 }
@@ -253,11 +253,15 @@ function tryEarlyData(req) {
 }
 
 // Perform the WS handshake on a raw socket, then hand over to VLESS.
-function upgradeWs(req, socket, head) {
+// onDone is called exactly once when the connection ends (or immediately if
+// the upgrade is refused). The Vercel handler returns a promise tied to it,
+// so the function is not frozen the moment the handler returns.
+function upgradeWs(req, socket, head, onDone) {
   const key = req.headers['sec-websocket-key'];
   const proto = req.headers['sec-websocket-protocol'];
   if (!key || (req.url || '').split('?')[0] !== WS_PATH) {
     try { socket.end('HTTP/1.1 404 Not Found\r\n\r\n'); } catch (e) { /* ignore */ }
+    if (onDone) onDone();
     return;
   }
   const early = tryEarlyData(req);
@@ -270,10 +274,19 @@ function upgradeWs(req, socket, head) {
   if (proto) headers.push('Sec-WebSocket-Protocol: ' + String(proto).split(',')[0].trim());
   try {
     socket.write(headers.join('\r\n') + '\r\n\r\n');
-  } catch (e) { return; }
+  } catch (e) { if (onDone) onDone(); return; }
 
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    if (onDone) onDone();
+  };
   const ws = { socket };
-  const parser = handleVlessConnection(ws);
+  const parser = handleVlessConnection(ws, finish);
+  // Safety: never hold one invocation past Vercel's max duration.
+  const timer = setTimeout(() => { try { parser.close(); } catch (e) { /* ignore */ } finish(); }, 280000);
   if (head && head.length) parser.feed(head);
   if (early) {
     // Feed the early-data request as if it were the first message.
@@ -310,8 +323,13 @@ module.exports = (req, res) => {
     return;
   }
   if ((req.headers.upgrade || '').toLowerCase() === 'websocket') {
-    upgradeWs(req, req.socket, Buffer.alloc(0));
-    return;
+    // Keep the invocation alive for the lifetime of the socket. A Vercel
+    // function may be frozen as soon as its handler returns, which kills a
+    // raw-socket WebSocket after the 101 handshake; returning a promise that
+    // settles only when the connection closes prevents that.
+    return new Promise((resolve) => {
+      upgradeWs(req, req.socket, Buffer.alloc(0), resolve);
+    });
   }
   handleHttp(req, res);
 };
