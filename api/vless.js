@@ -146,7 +146,12 @@ class WsParser {
   close() {
     if (this.closed) return;
     this.closed = true;
-    try { this.socket.destroy(); } catch (e) { /* ignore */ }
+    try {
+      // Send a proper WebSocket close frame (1000) so the client sees a
+      // clean close instead of an abrupt 1006 teardown.
+      this.socket.write(wsFrame(0x8, Buffer.from([0x03, 0xe8])));
+      this.socket.end();
+    } catch (e) { try { this.socket.destroy(); } catch (_) { /* ignore */ } }
     if (this.onClose) this.onClose();
   }
 }
